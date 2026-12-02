@@ -1,0 +1,41 @@
+{
+  "name": "dsh-plugin-filekit",
+  "version": "0.4.0",
+  "private": true,
+  "type": "module",
+  "description": "有界只读文档工具：CSV/TSV 分页 + DOCX/XLSX/PPTX 转 Markdown + PDF 文本页 + 文档大纲与全文检索（纯文本多文件读取在 ops-lite）",
+  "main": "lib/index.js",
+  "exports": {
+    ".": {
+      "default": "./lib/index.js"
+    },
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md",
+    "locale/*.json",
+    "icon.svg",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "licenses"
+  ],
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "check": "node --check lib/index.js && node --check lib/config.js && node --check lib/tools.js && node --check lib/outline.js && node --check lib/search.js && node --check lib/ooxml.js && node --check lib/csv.js && node --check lib/zip.js && node --check lib/md.js && node --check lib/docx.js && node --check lib/xlsx.js && node --check lib/pptx.js && node --check lib/pdf.js && node --check lib/pdf/lexer.js && node --check lib/pdf/xref.js && node --check lib/pdf/filters.js && node --check lib/pdf/cmap.js && node --check lib/pdf/content.js && node --check lib/guard.js && node --check lib/access.js && node --check lib/credential-guard.js && node --check lib/fs-access.js && node --check lib/escape.js && node --check lib/state-dir.js && node --check lib/define.js",
+    "test": "node --test test/*.test.mjs",
+    "fixture:pdf": "node test/make-pdf-fixture.mjs test/fixtures/sample.pdf"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT"
+}
