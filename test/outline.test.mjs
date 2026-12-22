@@ -90,3 +90,10 @@ test('filekit_outline rejects a non-document path', async () => {
 test('buildOutline rejects an unsupported format', () => {
   assert.throws(() => buildOutline(Buffer.from('x'), 'txt'), /not supported/)
 })
+
+test('buildOutline truncates an oversized first entry instead of returning 0 entries', () => {
+  const buf = readFileSync(join(fixtures, 'sample.docx'))
+  const out = buildOutline(buf, 'docx', { maxBytes: 12 })
+  assert.equal(out.entryCount, 1)
+  assert.equal(out.truncated, true)
+})

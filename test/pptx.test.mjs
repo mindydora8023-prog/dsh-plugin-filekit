@@ -50,3 +50,8 @@ test('readPptx pages slides and includes notes only when they have text', () => 
 test('readPptx rejects a buffer that is not a presentation', () => {
   assert.throws(() => readPptx(Buffer.from('nope'), { offset: 1, limit: 1 }), /not a PPTX container/)
 })
+
+test('renderSlideXml ignores self-closing a:p and a:t without swallowing following text', () => {
+  const xml = '<p:sld><a:p/><a:p><a:t/><a:t>Visible slide title</a:t></a:p></p:sld>'
+  assert.equal(renderSlideXml(xml, 100), 'Visible slide title')
+})

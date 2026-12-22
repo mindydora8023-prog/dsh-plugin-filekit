@@ -240,3 +240,39 @@ test('readXlsx enforces maxBytes row-by-row on primary sheet and supports numeri
   assert.equal(out.sheet, '2')
   assert.match(out.text, /row-1-/)
 })
+
+test('xlsx: self-closing row/si/t tags, invalid refs, cumulative ZIP budget, and last-row cap footer', () => {
+  // Self-closing <si/> and <t/> must not swallow the following entry/text.
+  const sst = '<sst><si/><si><t/><t>Second</t></si></sst>'
+  assert.deepEqual(parseSharedStrings(sst), ['', 'Second'])
+
+  // Self-closing <row/> must not swallow the next row; malformed r="123" must not set row[-1].
+  const sheet = '<worksheet><sheetData><row r="1"/><row r="2"><c r="123" t="inlineStr"><is><t>bad</t></is></c><c r="A2" t="inlineStr"><is><t>good</t></is></c></row></sheetData></worksheet>'
+  const parsed = parseSheet(sheet, [], new Set(), { maxRows: 2 })
+  assert.equal(parsed.totalSheetRows, 2)
+  assert.equal(parsed.truncated, false, 'exact maxRows with no more rows must not claim truncated')
+  assert.deepEqual(parsed.rows[0], [])
+  assert.deepEqual(parsed.rows[1], ['good'])
+  assert.equal(parsed.rows[1][-1], undefined)
+
+  // Cumulative ZIP budget across multiple sheets must catch multi-entry inflation.
+  const bigSheet = `<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>${'X'.repeat(600)}</t></is></c></row></sheetData></worksheet>`
+  const multiWb = makeZip([
+    ['xl/workbook.xml', '<workbook><sheets><sheet name="S1" sheetId="1" r:id="rId1"/><sheet name="S2" sheetId="2" r:id="rId2"/></sheets></workbook>'],
+    ['xl/_rels/workbook.xml.rels', '<Relationships><Relationship Id="rId1" Target="../xl/worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets\\sheet2.xml"/></Relationships>'],
+    ['xl/worksheets/sheet1.xml', bigSheet],
+    ['xl/worksheets/sheet2.xml', bigSheet],
+  ])
+  // Normal read resolves relative ../xl/ and backslash targets cleanly.
+  const ok = readXlsx(multiWb, { offset: 1, limit: 5, hasHeader: false, maxCellLength: 1000, maxBytes: 50000 })
+  assert.match(ok.text, /## S1/)
+  assert.match(ok.text, /## S2/)
+  // Tight cumulative scanMaxBytes allows workbook + sheet1 but trips when previewing sheet2 (recorded as warning).
+  const tight = readXlsx(multiWb, { offset: 1, limit: 5, hasHeader: false, maxCellLength: 1000, maxBytes: 50000, scanMaxBytes: 1200 })
+  assert.ok(tight.warnings.some((w) => /budget|cap/i.test(w)))
+
+  // Truncating the sole/last row must not emit "Use offset=2 to continue".
+  const lastCap = readXlsx(multiWb, { offset: 1, limit: 5, sheet: 'S1', hasHeader: false, maxCellLength: 1000, maxBytes: 200 })
+  assert.equal(lastCap.truncatedByBytes, true)
+  assert.doesNotMatch(lastCap.text, /Use offset=2 to continue/)
+})

@@ -59,10 +59,20 @@ test('detectDelimiter picks comma vs tab', () => {
 })
 
 test('quoted fields keep delimiters, doubled quotes, and embedded newlines', () => {
-  const text = 'name,note\n"Smith, J","say ""hi""\nsecond line"\n'
-  const { rows } = parseDelimited(text, ',')
-  assert.deepEqual(rows[0], ['name', 'note'])
-  assert.deepEqual(rows[1], ['Smith, J', 'say "hi"\nsecond line'])
+  for (const newline of ['\n', '\r\n']) {
+    const text = `name,note${newline}"Smith, J","say ""hi""\nsecond line"${newline}`
+    assert.deepEqual(parseDelimited(text, ','), {
+      rows: [['name', 'note'], ['Smith, J', 'say "hi"\nsecond line']],
+      truncated: false,
+    })
+  }
+})
+
+test('the CSV cell cap stops a row before the first excluded cell', () => {
+  assert.deepEqual(parseDelimited('a,b,c\nd,e,f', ',', { maxCells: 2 }), {
+    rows: [['a', 'b']],
+    truncated: true,
+  })
 })
 
 test('mid-field quotes in unquoted CSV cells stay literal and do not corrupt following cells', () => {
@@ -197,6 +207,58 @@ test('zip reader validates EOCD comment length, rejects encrypted entries, and e
   // Stored entry whose compressedSize exceeds maxBytes even if declaredSize lies.
   const liedZip = makeZip([['big.xml', 'x'.repeat(200), { method: 0, declaredSize: 10 }]])
   assert.throws(() => readZipEntry(liedZip, 'big.xml', { maxBytes: 50 }), /above the 50-byte cap/)
+
+  // Deflate zip-bomb whose declared size lies (claims 10 bytes, inflates to 2000 bytes).
+  const bombZip = makeZip([['bomb.xml', 'A'.repeat(2000), { method: 8, declaredSize: 10 }]])
+  assert.throws(() => readZipEntry(bombZip, 'bomb.xml', { maxBytes: 128 }), /decompression cap/)
+
+  // Multi-disk ZIP archive must be rejected explicitly.
+  const multiDisk = Buffer.from(makeZip([['a.txt', 'hello']]))
+  multiDisk.writeUInt16LE(1, multiDisk.length - 22 + 4)
+  assert.throws(() => listZipEntries(multiDisk), /multi-disk/i)
+
+  // Per-entry ZIP64 sentinel in central directory must be rejected explicitly.
+  const zip64Entry = Buffer.from(makeZip([['a.txt', 'hello']]))
+  const cdPos = zip64Entry.readUInt32LE(zip64Entry.length - 22 + 16)
+  zip64Entry.writeUInt32LE(0xffffffff, cdPos + 24)
+  assert.throws(() => listZipEntries(zip64Entry), /ZIP64/)
+})
+
+test('windowed parseDelimited matches full parse and formatTable bounds oversized header and last-row footer', () => {
+  const csv = 'h1,h2\n"a\nb",1\nc,2\nd,3\ne,4\n'
+  const full = parseDelimited(csv, ',')
+  const win = parseDelimited(csv, ',', { collectStart: 2, collectCount: 2, keepFirstRow: true })
+  assert.deepEqual(win.headerRow, ['h1', 'h2'])
+  assert.deepEqual(win.rows, full.rows.slice(2, 4))
+  assert.equal(win.totalRows, full.rows.length)
+
+  // Oversized header must be truncated so output stays bounded, and truncating the last row must not suggest offset=2.
+  const out = formatTable([['H'.repeat(800)], ['R'.repeat(800)]], {
+    offset: 1,
+    limit: 10,
+    hasHeader: true,
+    maxCellLength: 1000,
+    maxBytes: 256,
+  })
+  assert.equal(out.returned, 1)
+  assert.match(out.text, /header truncated/)
+  assert.doesNotMatch(out.text, /Use offset=2 to continue/)
+})
+
+test('docx: self-closing w:t and w:p inside tables do not swallow following content and last-block cap omits next offset', () => {
+  const xml = `<w:document><w:body>
+    <w:p><w:r><w:t/><w:t>Hello</w:t></w:r></w:p>
+    <w:tbl><w:tr><w:tc><w:p w:rsidR="001"/><w:p><w:r><w:t>CellText</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+  </w:body></w:document>`
+  const blocks = parseDocumentXml(xml)
+  assert.equal(blocks.length, 2)
+  assert.equal(blocks[0].text, 'Hello')
+  assert.deepEqual(blocks[1].rows, [['CellText']])
+
+  const singleHuge = makeZip([['word/document.xml', `<w:document><w:body><w:p><w:r><w:t>${'q'.repeat(1200)}</w:t></w:r></w:p></w:body></w:document>`]])
+  const out = readDocx(singleHuge, { offset: 1, limit: 5, maxBytes: 256 })
+  assert.equal(out.returned, 1)
+  assert.doesNotMatch(out.text, /Use offset=2 to continue/)
 })
 
 test('docx: unescapeXml handles named and numeric entities in a single pass', () => {

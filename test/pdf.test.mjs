@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { deflateSync } from 'node:zlib';
 import { extractPdfText } from '../lib/pdf.js';
 import { parseToUnicodeCMap } from '../lib/pdf/cmap.js';
+import { applyPngPredictor, decodeStream } from '../lib/pdf/filters.js';
 import { readConfig } from '../lib/config.js';
 import { buildTools } from '../lib/tools.js';
 
@@ -295,4 +296,51 @@ test('classic xref freed (f) entry blocks resurrection from older Prev section a
   ]);
   const capped = extractPdfText(multi, { maxStreamBytes: 800 });
   assert.ok(capped.warnings.some((w) => /cumulative decoded content streams exceed/i.test(w)));
+});
+
+test('PDF filters enforce uncompressed stream cap, bound PNG predictor allocs, and cache shared CMap fonts across pages', async () => {
+  // Uncompressed stream larger than maxStreamBytes must be rejected by decodeStream.
+  const warnings = [];
+  const rawTooBig = decodeStream(null, { value: { t: 'dict', map: new Map() }, stream: Buffer.alloc(200) }, 1, warnings, 100);
+  assert.equal(rawTooBig, null);
+  assert.ok(warnings.some((w) => /exceeds 100-byte limit/.test(w)));
+
+  // Tiny input with huge /Columns must not allocate gigabytes or fail to decode the single short row.
+  const parms = new Map([['Columns', { t: 'num', n: 50_000_000 }]]);
+  const tiny = applyPngPredictor(Buffer.from([0, 65, 66, 67]), parms, 64 * 1024 * 1024);
+  assert.deepEqual(tiny, Buffer.from([65, 66, 67]));
+
+  // Multi-page PDF sharing one Type0 ToUnicode CMap font decodes every page cleanly via font cache.
+  const cmapText = '1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n1 beginbfchar\n<0001> <4E2D>\nendbfchar';
+  const cmapStream = deflateSync(Buffer.from(cmapText, 'latin1'));
+  const content = 'BT /F1 12 Tf 72 720 Td <0001> Tj ET';
+  const pdf = assemble([
+    str('<< /Type /Catalog /Pages 2 0 R >>'),
+    str('<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 /Resources << /Font << /F1 7 0 R >> >> >>'),
+    str('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>'),
+    buildContentObject(content, false),
+    str('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R >>'),
+    buildContentObject(content, false),
+    str('<< /Type /Font /Subtype /Type0 /BaseFont /SimSun /Encoding /Identity-H /ToUnicode 8 0 R >>'),
+    Buffer.concat([str(`<< /Length ${cmapStream.length} /Filter /FlateDecode >>\nstream\n`), cmapStream, str('\nendstream')]),
+  ]);
+  const out = extractPdfText(pdf);
+  assert.equal(out.pages.length, 2);
+  assert.equal(out.pages[0].text, '\u4E2D');
+  assert.equal(out.pages[1].text, '\u4E2D');
+
+  // Past-EOF offset in filekit_read_pdf must not emit leading blank lines before the footer.
+  const ctx = {
+    fs: {
+      async resolve(p) { return { targetKey: p, displayPath: p }; },
+      async stat() { return { type: 'file', size: pdf.length, version: 'v1' }; },
+      async readBytes() { return pdf; },
+    },
+    emit() {},
+  };
+  const cfg = readConfig({ statusFile: false }, { pluginDir: '', profileDir: '', home: '' });
+  const pdfTool = buildTools(cfg, ctx).find((t) => t.name === 'filekit_read_pdf');
+  const pastEof = await pdfTool.execute({ path: 'doc.pdf', offset: 10 }, { signal: new AbortController().signal });
+  assert.equal(pastEof.pagesReturned, 0);
+  assert.match(pastEof.text, /<content>\n\(End of document - 2 pages\)\n<\/content>/);
 });

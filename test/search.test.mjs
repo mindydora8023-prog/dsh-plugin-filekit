@@ -109,3 +109,17 @@ test('filekit_search aligns DOCX matches with block offset, searches PPTX notes,
   assert.equal(limited.truncated, true)
   assert.ok(limited.scanned < all.scanned, 'early stop should scan fewer units than a full scan')
 })
+
+test('searchDocument centers late match snippets and keeps truncated first hit under tight maxBytes', () => {
+  const pdfBuf = readFileSync(join(fixtures, 'sample.pdf'))
+  const tight = searchDocument(pdfBuf, 'pdf', 'page one', { maxBytes: 16 })
+  assert.equal(tight.hits, 1)
+  assert.equal(tight.truncated, true)
+  assert.doesNotMatch(tight.text, /\(no matches\)/)
+
+  // Match occurring past the default snippet length must still appear in the returned snippet.
+  const docxBuf = readFileSync(join(fixtures, 'sample.docx'))
+  const late = searchDocument(docxBuf, 'docx', 'table', { snippet: 12 })
+  assert.ok(late.hits >= 1)
+  assert.match(late.text, /table/i)
+})
